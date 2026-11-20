@@ -1,0 +1,13 @@
+[package]
+name = "quest_slowmo"
+version = "0.1.1"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+mhgu-forge = "1.5.0"
