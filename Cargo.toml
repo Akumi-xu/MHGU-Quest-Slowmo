@@ -1,6 +1,6 @@
 [package]
 name = "quest_slowmo"
-version = "0.1.1"
+version = "0.1.3"
 edition = "2024"
 
 [lib]
@@ -10,4 +10,4 @@ doctest = false
 bench = false
 
 [dependencies]
-mhgu-forge = "1.5.0"
+mhgu-forge = { version = "1.5.0", features = ["imgui"] }
