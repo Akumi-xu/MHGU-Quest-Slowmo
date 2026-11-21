@@ -9,7 +9,7 @@ use alloc::ffi::CString;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use forge::fs::savedata;
+use forge::fs::romfs;
 use forge::log::prelude::*;
 use forge::sys::imgui::{
     ImDrawList__ResetForNewFrame, ImDrawList_PushClipRectFullScreen,
@@ -31,7 +31,6 @@ const STEP: u32 = 0x68;
 // The frame-sync routine samples the raw system counter and its frequency here.
 const CLOCK_TICKS: u32 = 0x380E8;
 const CLOCK_FREQUENCY: u32 = 0x38110;
-const DEFAULT_INI: &str = include_str!("../quest_slowmo.ini");
 
 #[derive(Clone, Copy)]
 struct Config {
@@ -88,25 +87,18 @@ impl Config {
 }
 
 fn load_config() -> Config {
-    let path = CString::new(alloc::format!("{}:/quest_slowmo.ini", savedata::mount_point()))
-        .expect("valid savedata path");
-    if !savedata::mount() {
+    let path = CString::new(alloc::format!(
+        "{}:/nativeNX/plugins/quest_slowmo.ini",
+        romfs::mount_point()
+    ))
+    .expect("valid ROMFS path");
+    let Ok(file) = MtFile::open(&path, OpenMode::Read) else {
         return Config::DEFAULT;
-    }
-    let result = if let Ok(file) = MtFile::open(&path, OpenMode::Read) {
-        let mut buf = [0u8; 4096];
-        let size = file.read(&mut buf);
-        file.close();
-        core::str::from_utf8(&buf[..size]).map_or(Config::DEFAULT, Config::parse)
-    } else {
-        if let Ok(file) = MtFile::open(&path, OpenMode::Write) {
-            let _ = file.write(DEFAULT_INI.as_bytes());
-            file.close();
-        }
-        Config::DEFAULT
     };
-    savedata::unmount();
-    result
+    let mut buf = [0u8; 4096];
+    let size = file.read(&mut buf);
+    file.close();
+    core::str::from_utf8(&buf[..size]).map_or(Config::DEFAULT, Config::parse)
 }
 
 enum Slowdown {

@@ -4,12 +4,12 @@
 
 ## 下载与安装
 
-- [下载 v0.1.3-Recomp 安装包](https://github.com/Akumi-xu/MHGU-Quest-Slowmo/releases/download/v0.1.3-Recomp/MHGU-Quest-Slowmo_v0.1.3-Recomp.zip)
+- [下载 v0.1.4-Recomp 安装包](https://github.com/Akumi-xu/MHGU-Quest-Slowmo/releases/download/v0.1.4-Recomp/MHGU-Quest-Slowmo_v0.1.4-Recomp.zip)
 - [查看版本说明和所有下载](https://github.com/Akumi-xu/MHGU-Quest-Slowmo/releases)
 
 关闭游戏，把包内的 `romfs` 解压到 `mods/QuestSlowmo/`，使插件位于 `mods/QuestSlowmo/romfs/nativeNX/plugins/quest_slowmo.nro`。升级时覆盖原 MOD 目录中的同名插件。如果曾装过开发探针，请把 `SLOWMO_PROBE` 移出 `mods`。卸载时将 `QuestSlowmo` 移出 `mods`。
 
-首次运行后，可编辑当前存档目录中的 `save_0/quest_slowmo.ini`，重启游戏后生效。
+直接编辑和插件同目录的 `romfs/nativeNX/plugins/quest_slowmo.ini`，重启游戏后生效。安装包已附默认配置。升级时，可将旧存档 INI 中的自定义值抄到新文件。
 
 | 配置 | 默认值 | 作用 |
 | --- | --- | --- |
