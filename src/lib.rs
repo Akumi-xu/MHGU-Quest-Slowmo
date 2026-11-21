@@ -35,6 +35,7 @@ const CLOCK_FREQUENCY: u32 = 0x38110;
 #[derive(Clone, Copy)]
 struct Config {
     enabled: bool,
+    hide_ui: bool,
     factor: f32,
     duration_sec: f32,
     fade_sec: f32,
@@ -43,6 +44,7 @@ struct Config {
 impl Config {
     const DEFAULT: Self = Self {
         enabled: true,
+        hide_ui: true,
         factor: 0.35,
         duration_sec: 1.5,
         fade_sec: 24.0 / 60.0,
@@ -58,6 +60,7 @@ impl Config {
             let value = value.trim();
             match key.trim() {
                 "enabled" if matches!(value, "0" | "1") => config.enabled = value == "1",
+                "hide_ui" if matches!(value, "0" | "1") => config.hide_ui = value == "1",
                 "factor" => {
                     if let Ok(value) = value.parse::<f32>() {
                         if (0.05..=1.0).contains(&value) {
@@ -160,8 +163,10 @@ fn quest_result(quest: u32, remaining: u32) -> u32 {
             && matches!(read_volatile((quest + QUEST_RESULT) as *const u8), 0 | 3)
     };
     if monster_clear && cleared {
-        HIDE_CLEAR_UI.store(true, Ordering::Relaxed);
-        info!("quest_slowmo: hiding UI until rewards");
+        if state.config.hide_ui {
+            HIDE_CLEAR_UI.store(true, Ordering::Relaxed);
+            info!("quest_slowmo: hiding UI until rewards");
+        }
         if state.config.factor < 1.0 {
             state.effect = Slowdown::Queued;
         }
@@ -278,16 +283,18 @@ fn main() {
     let config = load_config();
     unsafe { (*(&raw mut STATE)).config = config };
     info!(
-        "quest_slowmo: enabled={} factor={:.2} duration={:.2}s fade={:.2}s",
-        config.enabled, config.factor, config.duration_sec, config.fade_sec,
+        "quest_slowmo: enabled={} hide_ui={} factor={:.2} duration={:.2}s fade={:.2}s",
+        config.enabled, config.hide_ui, config.factor, config.duration_sec, config.fade_sec,
     );
     if config.enabled {
         let base = forge::mem::text_addr();
         forge::install_hook!(base, start_monster_camera);
         forge::install_hook!(base, quest_result);
         forge::install_hook!(base, report_monster_result);
-        forge::install_hook!(base, draw_gui);
-        forge::install_hook!(base, load_rewards);
+        if config.hide_ui {
+            forge::install_hook!(base, draw_gui);
+            forge::install_hook!(base, load_rewards);
+        }
         if config.factor < 1.0 {
             forge::install_hook!(base, frame_sync);
         }
