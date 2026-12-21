@@ -11,11 +11,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use forge::fs::romfs;
 use forge::log::prelude::*;
-use forge::sys::imgui::{
-    ImDrawList__ResetForNewFrame, ImDrawList_PushClipRectFullScreen,
-    igGetBackgroundDrawList_Nil, igGetForegroundDrawList_Nil,
-};
 use forge::mt::fs::{MtFile, OpenMode};
+
+mod native_prefs;
+mod native_settings;
+
+const PREFS: &str = "gu_quest_slowmo_settings.ini";
 
 const QUEST_GLOBAL: u32 = 0x0188_AD90;
 const QUEST_PHASE: u32 = 0x50;
@@ -25,7 +26,10 @@ const QUEST_RESULT: u32 = 0x52;
 const QUEST_SUBPHASE: u32 = 0x55;
 const CLEAR_CAMERA_REQUESTED: u32 = 0x5C;
 
-static HIDE_CLEAR_UI: AtomicBool = AtomicBool::new(false);
+// An optional read-only signal for overlays loaded after this plugin.
+// Only this plugin writes the flag. Disabling the effect clears it too.
+#[unsafe(export_name = "gu_quest_slowmo_hide_ui_v1")]
+pub static HIDE_CLEAR_UI: AtomicBool = AtomicBool::new(false);
 
 const STEP: u32 = 0x68;
 // The frame-sync routine samples the raw system counter and its frequency here.
@@ -50,8 +54,7 @@ impl Config {
         fade_sec: 24.0 / 60.0,
     };
 
-    fn parse(text: &str) -> Self {
-        let mut config = Self::DEFAULT;
+    fn parse(text: &str, mut config: Self) -> Self {
         for line in text.trim_start_matches('\u{feff}').lines() {
             let line = line.split([';', '#']).next().unwrap_or("");
             let Some((key, value)) = line.split_once('=') else {
@@ -90,6 +93,18 @@ impl Config {
 }
 
 fn load_config() -> Config {
+    let romfs = romfs_config();
+    let mut buffer = [0u8; 256];
+    let saved = native_prefs::read(PREFS, &mut buffer)
+        .and_then(|size| core::str::from_utf8(&buffer[..size]).ok());
+    saved.map_or(romfs, |text| {
+        let mut cfg = Config::parse(text, romfs);
+        cfg.enabled = romfs.enabled;
+        cfg
+    })
+}
+
+fn romfs_config() -> Config {
     let path = CString::new(alloc::format!(
         "{}:/nativeNX/plugins/quest_slowmo.ini",
         romfs::mount_point()
@@ -101,17 +116,18 @@ fn load_config() -> Config {
     let mut buf = [0u8; 4096];
     let size = file.read(&mut buf);
     file.close();
-    core::str::from_utf8(&buf[..size]).map_or(Config::DEFAULT, Config::parse)
+    core::str::from_utf8(&buf[..size]).map_or(Config::DEFAULT, |text| Config::parse(text, Config::DEFAULT))
 }
 
 enum Slowdown {
     Idle,
-    Queued,
-    Running(u64),
+    Queued(Config),
+    Running(u64, Config),
 }
 
 struct State {
     config: Config,
+    ready: bool,
     effect: Slowdown,
     pending_monster_clear: u32,
 }
@@ -120,9 +136,81 @@ struct State {
 // the original function, which can dispatch other game callbacks.
 static mut STATE: State = State {
     config: Config::DEFAULT,
+    ready: false,
     effect: Slowdown::Idle,
     pending_monster_clear: 0,
 };
+
+static SETTINGS: [native_settings::Setting; 4] = [
+    native_settings::Setting::new(c"慢放速度", c"%", 5, 100, 5, 0),
+    native_settings::Setting::new(c"持续时间", c"s", 1, 100, 1, 1),
+    native_settings::Setting::new(c"渐回帧数", c"", 0, 180, 6, 0),
+    native_settings::Setting::new(c"隐藏界面", c"", 0, 1, 1, native_settings::BOOL),
+];
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gu_native_mod_settings_v1(command: u32, index: u32, value: i32) -> u32 {
+    let state = unsafe { &mut *(&raw mut STATE) };
+    if !state.ready {
+        return 0;
+    }
+    match command {
+        native_settings::COUNT => return SETTINGS.len() as u32,
+        native_settings::CAPTION => return c"任务完成慢镜头".as_ptr() as u32,
+        _ => {}
+    }
+    let Some(item) = SETTINGS.get(index as usize) else { return 0 };
+    let mut cfg = state.config;
+    match command {
+        native_settings::DESCRIBE => core::ptr::from_ref(item) as u32,
+        native_settings::READ => match index {
+            0 => (cfg.factor * 100.0 + 0.5) as u32,
+            1 => (cfg.duration_sec * 10.0 + 0.5) as u32,
+            2 => (cfg.fade_sec * 60.0 + 0.5) as u32,
+            _ => u32::from(cfg.hide_ui),
+        },
+        native_settings::WRITE if (item.min..=item.max).contains(&value) => {
+            match index {
+                0 => cfg.factor = value as f32 / 100.0,
+                1 => cfg.duration_sec = value as f32 / 10.0,
+                2 => cfg.fade_sec = value as f32 / 60.0,
+                _ => cfg.hide_ui = value != 0,
+            }
+            let body = alloc::format!(
+                "factor = {}\nduration_sec = {}\nfade_frames = {}\nhide_ui = {}\n",
+                cfg.factor, cfg.duration_sec, (cfg.fade_sec * 60.0 + 0.5) as u32, u8::from(cfg.hide_ui),
+            );
+            if !native_prefs::write(PREFS, &body) {
+                return 0;
+            }
+            state.config = cfg;
+            1
+        }
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gu_native_mod_switch_v1(command: u32) -> u32 {
+    if command == 3 {
+        return c"任务完成慢镜头".as_ptr() as u32;
+    }
+    let state = unsafe { &mut *(&raw mut STATE) };
+    if !state.ready {
+        return 0;
+    }
+    match command {
+        1 => {
+            state.config.enabled = false;
+            state.effect = Slowdown::Idle;
+            state.pending_monster_clear = 0;
+            HIDE_CLEAR_UI.store(false, Ordering::Relaxed);
+        }
+        2 => state.config.enabled = true,
+        _ => {}
+    }
+    if state.config.enabled { 2 } else { 1 }
+}
 
 fn current_quest() -> u32 {
     unsafe { read_volatile((forge::mem::text_addr() + QUEST_GLOBAL) as *const u32) }
@@ -143,8 +231,9 @@ fn report_monster_result(quest: u32, target: u32, offscreen: u32) -> u32 {
     let was_pending = phase(quest) == IN_PROGRESS
         && quest_byte(quest, CLEAR_CAMERA_REQUESTED) == 0;
     let result = original!(quest, target, offscreen);
-    if was_pending && quest_byte(quest, CLEAR_CAMERA_REQUESTED) != 0 {
-        unsafe { (*(&raw mut STATE)).pending_monster_clear = quest };
+    let state = unsafe { &mut *(&raw mut STATE) };
+    if state.config.enabled && was_pending && quest_byte(quest, CLEAR_CAMERA_REQUESTED) != 0 {
+        state.pending_monster_clear = quest;
     }
     result
 }
@@ -168,7 +257,7 @@ fn quest_result(quest: u32, remaining: u32) -> u32 {
             info!("quest_slowmo: hiding UI until rewards");
         }
         if state.config.factor < 1.0 {
-            state.effect = Slowdown::Queued;
+            state.effect = Slowdown::Queued(state.config);
         }
     }
     result
@@ -194,22 +283,12 @@ fn load_rewards(scene: u32) -> u32 {
     result
 }
 
-// Recomp's Forge mods can draw extra HUD elements in the viewport draw lists.
-#[unsafe(no_mangle)]
-pub extern "C" fn forge_onImGuiFreeRender() {
-    if HIDE_CLEAR_UI.load(Ordering::Relaxed) {
-        unsafe {
-            for list in [igGetBackgroundDrawList_Nil(), igGetForegroundDrawList_Nil()] {
-                ImDrawList__ResetForNewFrame(list);
-                ImDrawList_PushClipRectFullScreen(list);
-            }
-        }
-    }
-}
-
 // Called when the death-camera delay expires, or immediately for an already dead target.
 #[forge::hook(offset = 0x0006_F87C)]
 fn start_monster_camera(monster: u32, delayed: u32) -> u32 {
+    if !unsafe { (*(&raw const STATE)).config.enabled } {
+        return original!(monster, delayed);
+    }
     let quest = current_quest();
     if quest != 0 && matches!(phase(quest), IN_PROGRESS | CLEARED | 4) {
         let clear_camera = unsafe {
@@ -239,17 +318,18 @@ fn frame_sync(system: u32, arg: u32) -> u32 {
     let tick = unsafe { read_volatile((system + CLOCK_TICKS) as *const u64) };
     let step = (system + STEP) as *mut f32;
     let native_step = unsafe { read_volatile(step) };
-    let config = state.config;
-    let start = if let Slowdown::Running(start) = state.effect {
-        start
-    } else {
-        info!(
-            "quest_slowmo: start monster clear step {:.4} -> {:.4}",
-            native_step,
-            native_step * config.factor,
-        );
-        state.effect = Slowdown::Running(tick);
-        tick
+    let (start, config) = match state.effect {
+        Slowdown::Idle => return result,
+        Slowdown::Running(start, config) => (start, config),
+        Slowdown::Queued(config) => {
+            info!(
+                "quest_slowmo: start monster clear step {:.4} -> {:.4}",
+                native_step,
+                native_step * config.factor,
+            );
+            state.effect = Slowdown::Running(tick, config);
+            (tick, config)
+        }
     };
 
     let elapsed = tick.wrapping_sub(start) as f32 / frequency as f32;
@@ -286,17 +366,12 @@ fn main() {
         "quest_slowmo: enabled={} hide_ui={} factor={:.2} duration={:.2}s fade={:.2}s",
         config.enabled, config.hide_ui, config.factor, config.duration_sec, config.fade_sec,
     );
-    if config.enabled {
-        let base = forge::mem::text_addr();
-        forge::install_hook!(base, start_monster_camera);
-        forge::install_hook!(base, quest_result);
-        forge::install_hook!(base, report_monster_result);
-        if config.hide_ui {
-            forge::install_hook!(base, draw_gui);
-            forge::install_hook!(base, load_rewards);
-        }
-        if config.factor < 1.0 {
-            forge::install_hook!(base, frame_sync);
-        }
-    }
+    let base = forge::mem::text_addr();
+    forge::install_hook!(base, start_monster_camera);
+    forge::install_hook!(base, quest_result);
+    forge::install_hook!(base, report_monster_result);
+    forge::install_hook!(base, draw_gui);
+    forge::install_hook!(base, load_rewards);
+    forge::install_hook!(base, frame_sync);
+    unsafe { (*(&raw mut STATE)).ready = true };
 }

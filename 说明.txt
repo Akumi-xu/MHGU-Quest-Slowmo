@@ -1,0 +1,5 @@
+任务完成慢镜头 / Quest Slow Motion v0.1.6-Recomp
+
+退出游戏，将 romfs 放入 mods/QuestSlowmo/，升级前备份原 INI，只保留一份。单人击杀或捕获直接完成主要目标时，默认以 35% 速度播放 1.5 秒，再用 0.4 秒恢复。通过 romfs/nativeNX/plugins/quest_slowmo.ini 或兼容菜单调整。与血条兼容版共用时先加载慢镜头，后加载血条。hide_ui = 0 可保留界面。卸载时移出 QuestSlowmo。
+
+Close the game and place romfs in mods/QuestSlowmo/. Back up your INI and keep one copy. A solo slay or capture that completes the main objective slows play to 35% for 1.5 s, then fades back over 0.4 s. Adjust romfs/nativeNX/plugins/quest_slowmo.ini or use a compatible menu. Load this before HP Overlay Compat. Set hide_ui = 0 to keep the UI visible. Remove QuestSlowmo to uninstall.
