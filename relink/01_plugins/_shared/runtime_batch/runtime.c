@@ -1,7 +1,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#elif defined(__ANDROID__) 
+#elif defined(__ANDROID__)
 #define _GNU_SOURCE 1
 #include <dlfcn.h>
 #else
@@ -123,7 +123,6 @@ static unsigned control(const char *key,unsigned kind){
 #endif
     return fn?fn(kind):0;
 }
-static unsigned legacy;
 static unsigned lookup(unsigned index,unsigned field){
     if(index==UINT32_MAX)return 0x47554d02;
     static const char *keys[]={"palico-no-aggro","quest-slowmo","progressive-sharpen","bow-spread","monster-teleport"};
@@ -132,10 +131,6 @@ static unsigned lookup(unsigned index,unsigned field){
         if(field==2){if(index==sw||(i==3&&index==control(keys[i],3)))return opt;continue;}
         if(!sw&&!opt)continue;
         if(!index--)return field==0?sw:opt;
-    }
-    if(legacy){
-        unsigned args[]={index,field},out=0;
-        if(!host->guest_exec(host,legacy,args,2,&out))return out;
     }
     return field==2?0:UINT32_MAX;
 }
@@ -151,6 +146,7 @@ static void patch_change(unsigned p,int on){
     ST8(p+16,on);
 }
 #include "systems.inc"
+#include "services.inc"
 static int service(const RmHostApi *api,void *user,Cpu *c){
     uint32_t a=c->r[0],b=c->r[1],d=c->r[2],e=c->r[3],ret=0;
     unsigned op=(unsigned)(uintptr_t)user;
@@ -159,8 +155,9 @@ static int service(const RmHostApi *api,void *user,Cpu *c){
     case svc_forge_fs_mountSaveData:ret=mount_save();break;
     case svc_forge_fs_unmountSaveData:unmount_save();break;
     case svc_forge_singleton_getInstanceByName:{char key[512];ret=system_named(guest_str(a,key));break;}
-    case svc_forge_mem_getMainTextAddr:ret=0x200000;break;
+    case svc_forge_mem_getMainTextAddr:ret=api->game_base(api);break;
     case svc_forge_graphics_isMenuOpen:ret=menu_open;break;
+    case svc_unavailable:
     case svc_forge_hook_getContext:break; // no context hooks in these builds
     case svc_forge_hook_create:{
         copy_mem(a,0,24,1);
@@ -186,7 +183,7 @@ static int service(const RmHostApi *api,void *user,Cpu *c){
         copy_mem(a,0,20,1);break;
     }
     case svc_forge_patch_disable:patch_change(a,0);break;
-    default:ret=ui_service(op,c);break;
+    default:ret=runtime_service(op,c);break;
     }
     c->r[0]=ret;return RM_GUEST_RETURN;
 }
@@ -252,35 +249,19 @@ static void frame_arm(const RmHostApi *api,void *user,const char *name,double dt
 #endif
     }
 }
-typedef void (*HleFn)(void*);
-static HleFn (*resolve)(const char *);
-static unsigned (*reg_hle)(const char *,HleFn);
-static unsigned (*find_symbol)(const char *);
-static unsigned external(const char *name){
-    if(!strncmp(name,"gu_mod_control_",15)){
-        if(!strcmp(name,"gu_mod_control_teleport"))return control("monster-teleport",2);
-        if(!strcmp(name,"gu_mod_control_bow"))return control("bow-spread",3);
-        return 0;
-    }
-    if(!strncmp(name,"gu_native_menu_",15)){
-#ifdef _WIN32
-        if(GetModuleHandleA("gu_native_cheat_menu.dll"))return reg_hle(name,NULL);
-#endif
-        return bind_guest(service,(void*)(uintptr_t)svc_forge_hook_getContext,0);
-    }
-    HleFn fn=resolve(name);
-    if(fn)return reg_hle(name,fn);
-    return find_symbol(name);
+static unsigned optional_control(const char *name){
+    if(!strcmp(name,"gu_mod_control_teleport"))return control("monster-teleport",2);
+    if(!strcmp(name,"gu_mod_control_bow"))return control("bow-spread",3);
+    if(!strcmp(name,"gu_mod_control_hp"))return 0;
+    // No legacy engine extensions. Menu capability queries return unavailable.
+    return bind_guest(service,(void*)(uintptr_t)svc_unavailable,0);
 }
 RM_NATIVE_EXPORT int rmod_init(const RmHostApi *api){
     if(!api||api->version!=17||api->size!=992)return -1;
     bind_fn=(RmGuestCallbackAddFn)cb_export(api,"rm_native_guest_callback_add");
     arm=(RmCallArmFn)cb_export(api,"rm_native_call_arm");
     RmHudAddFn add=(RmHudAddFn)cb_export(api,"rm_native_hud_add");
-    resolve=(void*)cb_export(api,"hle_lookup_impl");
-    reg_hle=(void*)cb_export(api,"hle_register");
-    find_symbol=(void*)cb_export(api,"loader_find_symbol");
-    if(!arm||!bind_fn||!add||!resolve||!reg_hle||!find_symbol)return -1;
+    if(!arm||!bind_fn||!add||api->game_base(api)!=0x200000)return -1;
     uint32_t sig;
     if(api->guest_read_u32(api,0x194d838+0x2f8,&sig)||sig!=0x4ab670)return -1;
     host=api;
@@ -292,20 +273,20 @@ RM_NATIVE_EXPORT int rmod_init(const RmHostApi *api){
     }
     for(unsigned i=0;i<sizeof refs/sizeof refs[0];i++){
         unsigned op=refs[i].op;
-        unsigned ptr=op?bind_guest(service,(void*)(uintptr_t)op,0):external(refs[i].name);
+        unsigned ptr,addr=refs[i].addr;
+        if(op==svc_game)ptr=LD32(api->game_base(api)+addr);
+        else if(op==svc_event){
+            if(LD32(addr)!=(addr==0x249a230?0xea0e8ccc:0xea0e8c5d))return -1;
+            ptr=addr;
+        }else if(op==svc_control)ptr=optional_control(refs[i].name);
+        else ptr=bind_guest(service,(void*)(uintptr_t)op,0);
         if(!ptr&&strncmp(refs[i].name,"gu_mod_control_",15)){
             api->log(api,3,refs[i].name);return -1;
         }
         memcpy(image+refs[i].off,&ptr,4);
     }
-#ifdef _WIN32
-    if(MENU&&GetModuleHandleA("gu_native_cheat_menu.dll")){
-        unsigned code[]={0xe51ff004,reg_hle("gu_native_menu_mod_at_v2",NULL)};
-        memcpy(image+sizeof image-112,code,sizeof code);
-        legacy=base_arm+sizeof image-112;
-    }
-#endif
-    if(NEED_SAVE&&!setup_save(find_symbol))return -1;
+    memcpy(image+sizeof image-96,"app",4);
+    if(NEED_SAVE&&!setup_save())return -1;
     if(transfer(base_arm,image,sizeof image,1))return -1;
     if((ENTRY_forge_onImGuiRender|ENTRY_forge_onImGuiFreeRender)&&setup_hud(api,add))return -1;
     int h;
@@ -322,6 +303,3 @@ RM_NATIVE_EXPORT void rmod_shutdown(void){
     if(viewport)host->guest_free(host,viewport);
     host=NULL;
 }
-
-
-
