@@ -69,4 +69,3 @@ static int setup_hud(const RmHostApi *api,RmHudAddFn add){
     if(!ENTRY_forge_onImGuiRender)return 0;
     return api->setting_action(api,"options","mods",ID,"Settings",open_editor,NULL)<1?-1:0;
 }
-

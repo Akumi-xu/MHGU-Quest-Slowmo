@@ -21,11 +21,13 @@ static void resolve_systems(void){
     }
 }
 static unsigned commit_fn,unmount_fn,lock_fn,unlock_fn,savedata,invoke;
-static int setup_save(unsigned (*find)(const char*)){
-    commit_fn=find("_ZN2nn2fs14CommitSaveDataEPKc");
-    unmount_fn=find("_ZN2nn2fs7UnmountEPKc");
-    lock_fn=find("_ZN2nn2os9LockMutexEPNS0_9MutexTypeE");
-    unlock_fn=find("_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE");
+static int setup_save(void){
+    // Preserve the game's save transaction and mutex, using its GU 1.4.0 import slots.
+    unsigned main=host->game_base(host);
+    commit_fn=LD32(main+0x1838580);
+    unmount_fn=LD32(main+0x183857c);
+    lock_fn=LD32(main+0x1838044);
+    unlock_fn=LD32(main+0x1838048);
     unsigned pos=sizeof image-112,branch=0xe12fff11; // bx r1
     memcpy(image+pos,&branch,4);
     memcpy(image+pos+4,"savedata",9);
